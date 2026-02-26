@@ -352,6 +352,7 @@ class WebsocketCopilotResponseEmitter(ChatResponse):
         self.websocket_handler = websocket_handler
         self.chat_history = chat_history
         self.streamed_contents = []
+        self.io_loop = tornado.ioloop.IOLoop.current()
 
     @property
     def chat_id(self) -> str:
@@ -360,6 +361,18 @@ class WebsocketCopilotResponseEmitter(ChatResponse):
     @property
     def message_id(self) -> str:
         return self.messageId
+
+    def _safe_write_message(self, message: dict) -> None:
+        try:
+            self.io_loop.add_callback(lambda: self._do_write_message(message))
+        except Exception as e:
+            log.error(f"Error scheduling WebSocket write: {e}")
+
+    def _do_write_message(self, message: dict) -> None:
+        try:
+            self.websocket_handler.write_message(message)
+        except Exception as e:
+            log.error(f"WebSocket write error: {e}")
 
     def stream(self, data: Union[ResponseStreamData, dict]):
         data_type = ResponseStreamDataType.LLMRaw if type(data) is dict else data.data_type
@@ -537,7 +550,7 @@ class WebsocketCopilotResponseEmitter(ChatResponse):
                 if part is not None:
                     self.streamed_contents.append(part)
 
-        self.websocket_handler.write_message({
+        self._safe_write_message({
             "id": self.messageId,
             "participant": self.participant_id,
             "type": BackendMessageType.StreamMessage,
@@ -548,7 +561,7 @@ class WebsocketCopilotResponseEmitter(ChatResponse):
     def finish(self) -> None:
         self.chat_history.add_message(self.chatId, {"role": "assistant", "content": "".join(self.streamed_contents)})
         self.streamed_contents = []
-        self.websocket_handler.write_message({
+        self._safe_write_message({
             "id": self.messageId,
             "participant": self.participant_id,
             "type": BackendMessageType.StreamEnd,
@@ -557,7 +570,7 @@ class WebsocketCopilotResponseEmitter(ChatResponse):
 
     async def run_ui_command(self, command: str, args: dict = {}) -> None:
         callback_id = str(uuid.uuid4())
-        self.websocket_handler.write_message({
+        self._safe_write_message({
             "id": self.messageId,
             "participant": self.participant_id,
             "type": BackendMessageType.RunUICommand,
